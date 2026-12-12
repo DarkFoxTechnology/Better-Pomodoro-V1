@@ -1,25 +1,35 @@
 describe('PomodoroTimer', () => {
+    let PomodoroTimer;
     let pomodoro;
-    
-    // 在每个测试前设置 DOM 环境
+
+    // 在每个测试前设置 DOM 环境（补齐 script.js 构造函数依赖的全部选择器）
     beforeEach(() => {
         document.body.innerHTML = `
             <div class="container">
                 <div class="time-display">25:00</div>
                 <div class="controls">
+                    <div class="particles"></div>
                     <button id="start">开始</button>
+                    <div class="particles"></div>
                     <button id="pause">暂停</button>
+                    <div class="particles"></div>
                     <button id="reset">重置</button>
                 </div>
                 <div class="mode-switch">
                     <button id="work-mode" class="active">工作时间</button>
                     <button id="break-mode">休息时间</button>
                 </div>
+                <div class="stats-panel">
+                    <div id="total-pomodoros">0</div>
+                    <div id="total-focus-time">0分钟</div>
+                    <div id="current-streak">0</div>
+                </div>
             </div>
         `;
-        
-        // 导入原始的 PomodoroTimer 类
-        require('./script.js');
+
+        // 每个用例重新导入原始脚本，拿到全新的 PomodoroTimer 类（模块缓存会互相污染状态）
+        jest.resetModules();
+        PomodoroTimer = require('./script.js');
         pomodoro = new PomodoroTimer();
     });
 

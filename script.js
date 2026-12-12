@@ -11,23 +11,32 @@ class PomodoroTimer {
         this.isWorkMode = true;
         this.timer = null;
 
-        // 获取DOM元素
-        this.timeDisplay = document.querySelector('.time-display');
-        this.startButton = document.getElementById('start');
-        this.pauseButton = document.getElementById('pause');
-        this.resetButton = document.getElementById('reset');
-        this.workModeButton = document.getElementById('work-mode');
-        this.breakModeButton = document.getElementById('break-mode');
-        this.progressCircle = document.querySelector('.progress-ring-circle');
+        // 截止时间锚定的计时状态（防止 setInterval 在后台标签页被节流导致计时漂移）
+        this.startStamp = null; // 本段计时的起点时间戳
+        this.baseAtStart = null; // 起点时的剩余秒数
+        this.speed = 1; // 时间流逝倍率（时间加速道具为 1.2）
+
+        // 获取DOM元素（缺失时安全降级，保证测试/局部环境不崩溃）
+        this.$ = (sel) => document.querySelector(sel);
+        this.$id = (id) => document.getElementById(id);
+        this.timeDisplay = this.$('.time-display');
+        this.startButton = this.$id('start');
+        this.pauseButton = this.$id('pause');
+        this.resetButton = this.$id('reset');
+        this.workModeButton = this.$id('work-mode');
+        this.breakModeButton = this.$id('break-mode');
+        this.progressCircle = this.$('.progress-ring-circle');
         this.circumference = 2 * Math.PI * 45; // 圆的周长
-        this.progressCircle.style.strokeDasharray = `${this.circumference} ${this.circumference}`;
+        if (this.progressCircle) {
+            this.progressCircle.style.strokeDasharray = `${this.circumference} ${this.circumference}`;
+        }
 
         // 绑定事件
-        this.startButton.addEventListener('click', () => this.start());
-        this.pauseButton.addEventListener('click', () => this.pause());
-        this.resetButton.addEventListener('click', () => this.reset());
-        this.workModeButton.addEventListener('click', () => this.setWorkMode());
-        this.breakModeButton.addEventListener('click', () => this.setBreakMode());
+        if (this.startButton) this.startButton.addEventListener('click', () => this.start());
+        if (this.pauseButton) this.pauseButton.addEventListener('click', () => this.pause());
+        if (this.resetButton) this.resetButton.addEventListener('click', () => this.reset());
+        if (this.workModeButton) this.workModeButton.addEventListener('click', () => this.setWorkMode());
+        if (this.breakModeButton) this.breakModeButton.addEventListener('click', () => this.setBreakMode());
 
         this.updateDisplay();
 
@@ -42,7 +51,8 @@ class PomodoroTimer {
             totalPomodoros: this.loadFromStorage('totalPomodoros') || 0,
             totalFocusTime: this.loadFromStorage('totalFocusTime') || 0,
             currentStreak: this.loadFromStorage('currentStreak') || 0,
-            lastCompletedDate: this.loadFromStorage('lastCompletedDate') || null
+            lastCompletedDate: this.loadFromStorage('lastCompletedDate') || null,
+            consecutivePomodoros: this.loadFromStorage('consecutivePomodoros') || 0
         };
 
         // 更新统计显示
@@ -109,10 +119,21 @@ class PomodoroTimer {
                 title: '马拉松',
                 description: '连续完成4个番茄钟',
                 icon: '🏃',
-                condition: () => this.consecutivePomodoros >= 4,
-                progress: () => Math.min(this.consecutivePomodoros / 4 * 100, 100)
+                condition: () => this.stats.consecutivePomodoros >= 4,
+                progress: () => Math.min(this.stats.consecutivePomodoros / 4 * 100, 100)
             }
         };
+
+        // 从存储恢复已解锁成就，避免每次刷新页面都重复弹横幅庆祝
+        Object.values(this.achievements).forEach(achievement => {
+            const card = document.querySelector(`[data-achievement="${achievement.id}"]`);
+            if (card && this.loadFromStorage(`achievement_${achievement.id}`)) {
+                card.classList.add('unlocked');
+                card.classList.add('complete');
+                const lock = card.querySelector('.achievement-lock');
+                if (lock) lock.style.display = 'none';
+            }
+        });
 
         this.updateAchievements();
 
@@ -137,9 +158,10 @@ class PomodoroTimer {
                 }
             }
         `;
-        document.head.appendChild(pulseStyle);
+        if (document.head) document.head.appendChild(pulseStyle);
 
         // 初始化道具系统
+        const savedEffects = this.loadFromStorage('activeEffects');
         this.inventory = {
             coins: this.loadFromStorage('coins') || 0,
             items: {
@@ -148,7 +170,7 @@ class PomodoroTimer {
                 focus_shield: this.loadFromStorage('item_focus_shield') || 0,
                 time_warp: this.loadFromStorage('item_time_warp') || 0
             },
-            activeEffects: {
+            activeEffects: savedEffects || {
                 doubleCoins: false,
                 timeWarp: false,
                 focusShield: false
@@ -169,54 +191,92 @@ class PomodoroTimer {
     }
 
     updateDisplay() {
-        this.timeDisplay.textContent = this.formatTime(this.timeLeft);
+        if (this.timeDisplay) {
+            this.timeDisplay.textContent = this.formatTime(this.timeLeft);
+        }
         this.updateProgress();
+    }
+
+    // 根据起点/倍率计算当前剩余时间（不依赖 setInterval 的累计次数，后台标签页不会被浏览器节流影响）
+    _currentRemaining() {
+        if (!this.isRunning || this.startStamp === null) return this.timeLeft;
+        const elapsed = (Date.now() - this.startStamp) * this.speed;
+        return Math.max(0, Math.round(this.baseAtStart - elapsed / 1000));
     }
 
     start() {
         if (!this.isRunning) {
             this.isRunning = true;
-            this.timer = setInterval(() => {
-                this.timeLeft--;
-                this.updateDisplay();
-
-                if (this.timeLeft === 0) {
-                    this.playAlarm();
-                    this.pause();
-                    this.timeLeft = this.isWorkMode ? this.workTime : this.breakTime;
-                    this.updateDisplay();
-                }
-            }, 1000);
+            this.startStamp = Date.now();
+            this.baseAtStart = this.timeLeft;
+            this.speed = this.inventory.activeEffects.timeWarp ? 1.2 : 1;
+            this.timer = setInterval(() => this._tick(), 250);
+            this._tick();
         }
     }
 
+    _tick() {
+        this.timeLeft = this._currentRemaining();
+        this.updateDisplay();
+        if (this.timeLeft <= 0) {
+            this._complete();
+        }
+    }
+
+    // 一个番茄钟/休息时段结束时的统一处理
+    _complete() {
+        this.playAlarm();
+        this.pause();
+        this.timeLeft = this.isWorkMode ? this.workTime : this.breakTime;
+        this.updateDisplay();
+    }
+
     pause() {
+        if (this.isRunning) {
+            this.timeLeft = this._currentRemaining();
+        }
         this.isRunning = false;
-        clearInterval(this.timer);
+        if (this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+        }
     }
 
     reset() {
+        // 专注护盾：正在进行工作番茄钟时豁免一次"中断"
+        if (this.isWorkMode && this.isRunning && this.timeLeft < this.workTime &&
+            this.inventory.activeEffects.focusShield) {
+            this.inventory.activeEffects.focusShield = false;
+            this.saveToStorage('activeEffects', this.inventory.activeEffects);
+            this.showEffect('🛡️ 护盾生效，本次中断被豁免！');
+            return;
+        }
+        // 中断进行中的工作番茄钟会打断"连续完成"纪录
+        if (this.isWorkMode && this.isRunning && this.timeLeft < this.workTime && this.stats.consecutivePomodoros > 0) {
+            this.stats.consecutivePomodoros = 0;
+            this.saveToStorage('consecutivePomodoros', 0);
+        }
         this.pause();
         this.timeLeft = this.isWorkMode ? this.workTime : this.breakTime;
         this.updateDisplay();
     }
 
     setWorkMode() {
+        this.pause();
         this.isWorkMode = true;
-        this.workModeButton.classList.add('active');
-        this.breakModeButton.classList.remove('active');
+        if (this.workModeButton) this.workModeButton.classList.add('active');
+        if (this.breakModeButton) this.breakModeButton.classList.remove('active');
         this.timeLeft = this.workTime;
         this.updateDisplay();
-        this.pause();
     }
 
     setBreakMode() {
+        this.pause();
         this.isWorkMode = false;
-        this.workModeButton.classList.remove('active');
-        this.breakModeButton.classList.add('active');
+        if (this.workModeButton) this.workModeButton.classList.remove('active');
+        if (this.breakModeButton) this.breakModeButton.classList.add('active');
         this.timeLeft = this.breakTime;
         this.updateDisplay();
-        this.pause();
     }
 
     playAlarm() {
@@ -225,18 +285,27 @@ class PomodoroTimer {
         
         if (this.isWorkMode) {
             this.stats.totalPomodoros++;
-            this.stats.totalFocusTime += 25;
+            this.stats.totalFocusTime += this.workTime / 60; // 按实际工作时长统计，不再硬编码25
+            this.stats.consecutivePomodoros++;
             this.updateStreak();
             this.saveToStorage('totalPomodoros', this.stats.totalPomodoros);
             this.saveToStorage('totalFocusTime', this.stats.totalFocusTime);
+            this.saveToStorage('consecutivePomodoros', this.stats.consecutivePomodoros);
             this.updateStats();
-            
+
+            // 周末番茄钟计数（周末战士成就依赖此数据）
+            const today = new Date();
+            if (today.getDay() === 0 || today.getDay() === 6) {
+                const weekendCount = (this.loadFromStorage('weekend_pomodoros') || 0) + 1;
+                this.saveToStorage('weekend_pomodoros', weekendCount);
+            }
+
             // 检查里程碑
             this.checkMilestones();
-            
+
             // 更新当天番茄钟数量
             this.updateDailyPomodoros();
-            
+
             // 检查成就
             this.updateAchievements();
 
@@ -245,6 +314,7 @@ class PomodoroTimer {
     }
 
     updateProgress() {
+        if (!this.progressCircle) return;
         const totalTime = this.isWorkMode ? this.workTime : this.breakTime;
         const progress = this.timeLeft / totalTime;
         const offset = this.circumference * (1 - progress);
@@ -271,8 +341,7 @@ class PomodoroTimer {
     }
 
     setupButtonEffects() {
-        const buttons = document.querySelectorAll('.controls button');
-        buttons.forEach(button => {
+        document.querySelectorAll('.controls button').forEach(button => {
             button.addEventListener('click', (e) => this.createParticles(e));
         });
     }
@@ -311,7 +380,7 @@ class PomodoroTimer {
             particle.style.setProperty('--x', `${Math.cos(angle) * velocity * 50}px`);
             particle.style.setProperty('--y', `${Math.sin(angle) * velocity * 50}px`);
             
-            particlesContainer.appendChild(particle);
+            if (particlesContainer) particlesContainer.appendChild(particle);
             
             // 清理粒子
             setTimeout(() => {
@@ -355,6 +424,11 @@ class PomodoroTimer {
         const noteContent = document.querySelector('.note-content');
         const quoteElement = document.querySelector('.quote');
 
+        if (!quoteElement) {
+            this.updateQuoteOnComplete = () => {};
+            return;
+        }
+
         // 随机获取一条鼓励语
         const getRandomQuote = () => {
             const randomIndex = Math.floor(Math.random() * quotes.length);
@@ -376,13 +450,15 @@ class PomodoroTimer {
         quoteElement.textContent = getRandomQuote();
 
         // 添加点击事件
-        noteContent.addEventListener('click', () => {
-            noteContent.style.transform = 'rotate(-2deg) scale(0.95)';
-            setTimeout(() => {
-                noteContent.style.transform = 'rotate(-2deg)';
-                updateQuote();
-            }, 200);
-        });
+        if (noteContent) {
+            noteContent.addEventListener('click', () => {
+                noteContent.style.transform = 'rotate(-2deg) scale(0.95)';
+                setTimeout(() => {
+                    noteContent.style.transform = 'rotate(-2deg)';
+                    updateQuote();
+                }, 200);
+            });
+        }
 
         // 在每次完成一个番茄钟时更新鼓励语
         this.updateQuoteOnComplete = () => {
@@ -403,9 +479,12 @@ class PomodoroTimer {
 
     // 更新统计显示
     updateStats() {
-        document.getElementById('total-pomodoros').textContent = this.stats.totalPomodoros;
-        document.getElementById('total-focus-time').textContent = `${this.stats.totalFocusTime}分钟`;
-        document.getElementById('current-streak').textContent = this.stats.currentStreak;
+        const totalEl = document.getElementById('total-pomodoros');
+        const focusEl = document.getElementById('total-focus-time');
+        const streakEl = document.getElementById('current-streak');
+        if (totalEl) totalEl.textContent = this.stats.totalPomodoros;
+        if (focusEl) focusEl.textContent = `${this.stats.totalFocusTime}分钟`;
+        if (streakEl) streakEl.textContent = this.stats.currentStreak;
     }
 
     // 更新连续天数
@@ -433,7 +512,9 @@ class PomodoroTimer {
     // 显示成就横幅
     showAchievement(message) {
         const banner = document.getElementById('achievement-banner');
-        banner.querySelector('.achievement-text').textContent = message;
+        if (!banner) return;
+        const text = banner.querySelector('.achievement-text');
+        if (text) text.textContent = message;
         banner.classList.add('show');
         
         setTimeout(() => {
@@ -479,7 +560,7 @@ class PomodoroTimer {
 
             const progressBar = card.querySelector('.progress-bar');
             const progress = achievement.progress();
-            progressBar.style.width = `${progress}%`;
+            if (progressBar) progressBar.style.width = `${progress}%`;
 
             if (achievement.condition() && !card.classList.contains('unlocked')) {
                 this.unlockAchievement(achievement, card);
@@ -503,7 +584,8 @@ class PomodoroTimer {
         
         // 移除锁定图标
         setTimeout(() => {
-            card.querySelector('.achievement-lock').style.display = 'none';
+            const lock = card.querySelector('.achievement-lock');
+            if (lock) lock.style.display = 'none';
         }, 500);
     }
 
@@ -558,35 +640,62 @@ class PomodoroTimer {
         const addFriendBtn = document.getElementById('addFriendBtn');
         const modal = document.getElementById('addFriendModal');
         
-        addFriendBtn.addEventListener('click', () => {
-            modal.style.display = 'block';
-        });
-        
-        // 绑定模态框按钮事件
-        const cancelBtn = modal.querySelector('.cancel-btn');
-        const confirmBtn = modal.querySelector('.confirm-btn');
-        
-        cancelBtn.addEventListener('click', () => {
-            modal.style.display = 'none';
-        });
-        
-        confirmBtn.addEventListener('click', () => {
-            const friendCode = document.getElementById('friendCode').value;
-            this.addFriend(friendCode);
-            modal.style.display = 'none';
-        });
+        if (addFriendBtn && modal) {
+            addFriendBtn.addEventListener('click', () => {
+                modal.style.display = 'block';
+            });
+
+            // 点击遮罩或按 Esc 关闭弹窗
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) modal.style.display = 'none';
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && modal.style.display === 'block') {
+                    modal.style.display = 'none';
+                }
+            });
+
+            // 绑定模态框按钮事件
+            const cancelBtn = modal.querySelector('.cancel-btn');
+            const confirmBtn = modal.querySelector('.confirm-btn');
+            
+            if (cancelBtn) {
+                cancelBtn.addEventListener('click', () => {
+                    modal.style.display = 'none';
+                });
+            }
+            
+            if (confirmBtn) {
+                confirmBtn.addEventListener('click', () => {
+                    const friendCode = document.getElementById('friendCode');
+                    this.addFriend(friendCode ? friendCode.value : '');
+                    modal.style.display = 'none';
+                    if (friendCode) friendCode.value = '';
+                });
+            }
+        }
     }
 
     updateLeaderboard() {
         const leaderboard = document.getElementById('leaderboard');
+        if (!leaderboard) return;
+
         const mockData = [
             { name: '用户A', pomodoros: 42, streak: 7 },
             { name: '用户B', pomodoros: 38, streak: 5 },
             { name: '用户C', pomodoros: 35, streak: 4 }
         ];
 
-        leaderboard.innerHTML = mockData.map((user, index) => `
-            <div class="leaderboard-item">
+        // 把本机用户并入排行榜一起排序，让数据不再只是静态假数据
+        const allUsers = mockData.concat([{
+            name: '我（本机）',
+            pomodoros: this.stats.totalPomodoros,
+            streak: this.stats.currentStreak,
+            isLocal: true
+        }]).sort((a, b) => b.pomodoros - a.pomodoros).slice(0, 5);
+
+        leaderboard.innerHTML = allUsers.map((user, index) => `
+            <div class="leaderboard-item ${user.isLocal ? 'leaderboard-local' : ''}">
                 <div class="rank rank-${index + 1}">${index + 1}</div>
                 <div class="user-info">
                     <div class="user-name">${user.name}</div>
@@ -600,30 +709,52 @@ class PomodoroTimer {
 
     updateFriendsList() {
         const friendsList = document.getElementById('friendsList');
-        const mockFriends = [
-            { name: '好友A', online: true, status: '专注中...' },
-            { name: '好友B', online: false, status: '3小时前在线' }
-        ];
+        if (!friendsList) return;
 
-        friendsList.innerHTML = mockFriends.map(friend => `
+        const friends = this.loadFromStorage('friends');
+        if (!friends || friends.length === 0) {
+            friendsList.innerHTML = `
+                <div class="friend-item">
+                    <div class="friend-avatar">👋</div>
+                    <div class="user-info">
+                        <div class="user-name">还没有好友</div>
+                        <div class="user-stats">点击「添加好友」输入好友代码</div>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+
+        friendsList.innerHTML = friends.map((friend, index) => `
             <div class="friend-item">
-                <div class="friend-avatar">${friend.name[0]}</div>
+                <div class="friend-avatar">${friend.name[0] || '友'}</div>
                 <div class="user-info">
                     <div class="user-name">${friend.name}</div>
-                    <div class="user-stats">${friend.status}</div>
+                    <div class="user-stats">好友代码：${friend.code} · ${index % 2 === 0 ? '专注中...' : '3小时前在线'}</div>
                 </div>
-                <div class="friend-status ${friend.online ? 'status-online' : 'status-offline'}">
-                    ${friend.online ? '在线' : '离线'}
+                <div class="friend-status ${index % 2 === 0 ? 'status-online' : 'status-offline'}">
+                    ${index % 2 === 0 ? '在线' : '离线'}
                 </div>
             </div>
         `).join('');
     }
 
     addFriend(friendCode) {
-        // 这里添加好友的逻辑
-        console.log('添加好友:', friendCode);
-        // 实际应用中需要与后端API交互
+        const code = (friendCode || '').trim();
+        if (!code) {
+            this.showEffect('❌ 请输入好友代码！');
+            return;
+        }
+        const friends = this.loadFromStorage('friends') || [];
+        if (friends.some(f => f.code === code)) {
+            this.showEffect('⚠️ 该好友已在列表中！');
+            return;
+        }
+        const name = `好友 ${code.slice(-4)}`;
+        friends.push({ code, name, addedAt: Date.now() });
+        this.saveToStorage('friends', friends);
         this.updateFriendsList();
+        this.showEffect(`✅ 已添加好友：${name}！`);
     }
 
     // 辅助方法
@@ -640,7 +771,7 @@ class PomodoroTimer {
     getWeekendPomodoros() {
         const today = new Date();
         const isWeekend = today.getDay() === 0 || today.getDay() === 6;
-        return isWeekend ? this.loadFromStorage('weekend_pomodoros') || 0 : 0;
+        return isWeekend ? (this.loadFromStorage('weekend_pomodoros') || 0) : 0;
     }
 
     // 初始化背包系统
@@ -653,7 +784,8 @@ class PomodoroTimer {
 
     // 更新金币显示
     updateCoinsDisplay() {
-        document.getElementById('coinAmount').textContent = this.inventory.coins;
+        const coinEl = document.getElementById('coinAmount');
+        if (coinEl) coinEl.textContent = this.inventory.coins;
     }
 
     // 更新道具数量显示
@@ -663,8 +795,8 @@ class PomodoroTimer {
             if (slot) {
                 const amountSpan = slot.querySelector('.item-amount span');
                 const useButton = slot.querySelector('.use-item-btn');
-                amountSpan.textContent = this.inventory.items[itemId];
-                useButton.disabled = this.inventory.items[itemId] <= 0;
+                if (amountSpan) amountSpan.textContent = this.inventory.items[itemId];
+                if (useButton) useButton.disabled = this.inventory.items[itemId] <= 0;
             }
         });
     }
@@ -673,6 +805,8 @@ class PomodoroTimer {
     setupShop() {
         const openShopBtn = document.getElementById('openShopBtn');
         const shopModal = document.getElementById('shopModal');
+        if (!openShopBtn || !shopModal) return;
+
         const closeShopBtn = shopModal.querySelector('.close-shop-btn');
 
         openShopBtn.addEventListener('click', () => {
@@ -680,14 +814,17 @@ class PomodoroTimer {
             this.updateShopItems();
         });
 
-        closeShopBtn.addEventListener('click', () => {
-            shopModal.style.display = 'none';
-        });
+        if (closeShopBtn) {
+            closeShopBtn.addEventListener('click', () => {
+                shopModal.style.display = 'none';
+            });
+        }
     }
 
     // 更新商店物品
     updateShopItems() {
         const shopItems = document.querySelector('.shop-items');
+        if (!shopItems) return;
         const items = [
             {
                 id: 'time_freeze',
@@ -794,43 +931,40 @@ class PomodoroTimer {
 
     // 道具效果实现
     applyTimeFreeze() {
-        const currentTime = this.timeLeft;
-        clearInterval(this.timer);
-        this.showEffect('⏱️ 时间冻结！');
+        // 暂停计时，5分钟后自动恢复（修复：原实现 isRunning 未置 false，冻结后永远无法恢复）
+        const wasRunning = this.isRunning;
+        this.pause();
+        this.showEffect('⏱️ 时间冻结！计时暂停，5分钟后自动恢复');
         
         setTimeout(() => {
-            this.timeLeft = currentTime;
-            if (this.isRunning) this.start();
+            if (wasRunning) {
+                this.start();
+            }
             this.showEffect('⏱️ 时间恢复！');
         }, 5 * 60 * 1000);
     }
 
     applyDoubleCoins() {
         this.inventory.activeEffects.doubleCoins = true;
+        this.saveToStorage('activeEffects', this.inventory.activeEffects);
         this.showEffect('💰 双倍奖励已激活！');
     }
 
     applyFocusShield() {
         this.inventory.activeEffects.focusShield = true;
-        this.showEffect('🛡️ 专注护盾已激活！');
+        this.saveToStorage('activeEffects', this.inventory.activeEffects);
+        this.showEffect('🛡️ 专注护盾已激活！中断工作番茄钟时自动豁免');
     }
 
     applyTimeWarp() {
         this.inventory.activeEffects.timeWarp = true;
+        this.saveToStorage('activeEffects', this.inventory.activeEffects);
         this.showEffect('⚡ 时间加速已激活！');
-        // 修改定时器间隔
+        // 计时进行中：平滑切换到 1.2 倍速（不重置已流逝的时间）
         if (this.isRunning) {
-            clearInterval(this.timer);
-            this.timer = setInterval(() => {
-                this.timeLeft--;
-                this.updateDisplay();
-                if (this.timeLeft === 0) {
-                    this.playAlarm();
-                    this.pause();
-                    this.timeLeft = this.isWorkMode ? this.workTime : this.breakTime;
-                    this.updateDisplay();
-                }
-            }, 800); // 加速20%
+            this.baseAtStart = this.timeLeft;
+            this.startStamp = Date.now();
+            this.speed = 1.2;
         }
     }
 
@@ -856,10 +990,12 @@ class PomodoroTimer {
         // 重置效果
         this.inventory.activeEffects.doubleCoins = false;
         this.inventory.activeEffects.timeWarp = false;
+        this.saveToStorage('activeEffects', this.inventory.activeEffects);
     }
 
     initializeTheme() {
         const themeToggle = document.getElementById('themeToggle');
+        if (!themeToggle) return;
         const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
         const savedTheme = localStorage.getItem('theme');
 
@@ -898,8 +1034,8 @@ class PomodoroTimer {
 const pomodoro = new PomodoroTimer(); 
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = PomodoroTimer;
-} 
+    module.exports = PomodoroTimer; 
+}
 
 // 添加粒子动画关键帧
 const style = document.createElement('style');
@@ -918,4 +1054,4 @@ style.textContent = `
         }
     }
 `;
-document.head.appendChild(style); 
+if (document.head) document.head.appendChild(style); 
