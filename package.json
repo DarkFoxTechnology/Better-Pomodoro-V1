@@ -3,12 +3,28 @@
   "version": "1.0.0",
   "description": "A Pomodoro Timer with gamification features",
   "scripts": {
-    "test": "echo \"No test specified\""
+    "test": "jest"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yourusername/pomodoro-timer.git"
+    "url": "git+https://github.com/godmid/Better-Pomodoro.git"
   },
+  "keywords": [
+    "pomodoro",
+    "timer",
+    "productivity"
+  ],
   "author": "DarkFox",
-  "license": "MIT"
-} 
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/godmid/Better-Pomodoro/issues"
+  },
+  "homepage": "https://github.com/godmid/Better-Pomodoro#readme",
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^30.5.2"
+  },
+  "jest": {
+    "testEnvironment": "jsdom"
+  }
+}
